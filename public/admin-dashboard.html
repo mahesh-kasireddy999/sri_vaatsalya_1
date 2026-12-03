@@ -240,6 +240,7 @@ main{margin-left:65px;width:calc(100% - 65px);padding:12px}
             <div><label>Campus</label><select id="campus"><option>Day Scholar</option><option>Girls Campus</option><option>Boys Campus</option></select></div>
             <div><label>Transport</label><select id="transport"><option value="false">No</option><option value="true">Yes</option></select></div>
             <div><label>Attendance (%)</label><input type="number" id="att" value="90"></div>
+            <div><label>Total Fee (₹)</label><input type="number" id="studentTotalFee" min="0" placeholder="Enter total fee"></div>
         </div>
         <div class="actions">
             <button class="primary" onclick="saveStudent()">Save Student</button>
@@ -251,13 +252,27 @@ main{margin-left:65px;width:calc(100% - 65px);padding:12px}
         <h3>Student Records</h3>
         <input id="search" placeholder="Search by ID or Name" oninput="renderStudents()">
         <div class="tablewrap">
-            <table><thead><tr><th>ID</th><th>Name</th><th>Course</th><th>Year</th><th>Campus</th><th>Attendance</th><th>Actions</th></tr></thead><tbody id="studentTable"></tbody></table>
+            <table><thead><tr><th>ID</th><th>Name</th><th>Course</th><th>Year</th><th>Campus</th><th>Attendance</th><th>Total Fee</th><th>Actions</th></tr></thead><tbody id="studentTable"></tbody></table>
         </div>
     </div>
 </section>
 
 <!-- ==================== FEE MANAGEMENT (UPDATED TO DROPDOWNS) ==================== -->
 <section id="fees" class="page">
+    <div class="card" style="background:#f0f5f8;border:1px dashed #164e70;">
+        <h3>📥 Bulk Upload Fee Details (Excel / CSV)</h3>
+        <p style="font-size:13px;margin-bottom:15px;color:#31536b;">
+            Upload fee details for existing students. Required columns: <strong>Student ID, Total Fee, Amount Paid</strong>.
+            Existing fee records for matching students will be updated; other students will remain unchanged.
+        </p>
+        <div class="actions">
+            <button type="button" class="light" onclick="downloadFeeTemplate()">⬇ 1. Download Fee Template</button>
+            <label class="primary" style="display:inline-block;padding:10px 14px;border-radius:6px;cursor:pointer;margin:0;">
+                ⬆ 2. Upload Fee Excel/CSV
+                <input type="file" id="feeExcelInput" accept=".xlsx,.xls,.csv" style="display:none;" onchange="importFeeExcel(event)">
+            </label>
+        </div>
+    </div>
     <!-- Update Single Fee Card -->
     <div class="card">
         <h3>Update Student Fee</h3>
@@ -1024,7 +1039,7 @@ async function deleteAdminNotice(id, title) {
 
 // --- REST OF ADMIN FUNCTIONS ---
 function clearForm() {
-    ["editId", "sid", "sname", "sdob", "sfather", "smother", "sphone", "sschool", "att"].forEach(id => document.getElementById(id).value = "");
+    ["editId", "sid", "sname", "sdob", "sfather", "smother", "sphone", "sschool", "att", "studentTotalFee"].forEach(id => document.getElementById(id).value = "");
     
     if(currentAdminCampus === "Girls Campus") document.getElementById("sgenderLocked").value = "Female";
     if(currentAdminCampus === "Boys Campus") document.getElementById("sgenderLocked").value = "Male";
@@ -1092,14 +1107,14 @@ function parseExcelDob(rawDob) {
 
 function downloadTemplate() {
     const wb = XLSX.utils.book_new();
-    const defaultGender = (currentAdminCampus.includes("Girls") || currentAdminCampus.includes("girl")) ? "Female" : "Male";
-    const data = [
-        ["Student ID", "Name", "DOB", "Gender", "Father", "Mother", "Phone", "School", "Course", "Year", "Campus", "Transport", "Attendance", "Password"],
-        ["STU111", "Sample Student", "2008-05-15", defaultGender, "Father Name", "Mother Name", "9876543210", "Previous School", "MPC - JEE Advanced", "1st Year", currentAdminCampus, "true", 92, "pass123"]
-    ];
+    const data = [[
+        "Student ID", "Name", "DOB", "Gender", "Father", "Mother", "Phone",
+        "School", "Course", "Year", "Campus", "Transport", "Attendance",
+        "Password", "Total Fee"
+    ]];
     const ws = XLSX.utils.aoa_to_sheet(data);
     XLSX.utils.book_append_sheet(wb, ws, "Students");
-    XLSX.writeFile(wb, `${currentAdminCampus.replace(/[\s\-\–]+/g, '_')}_Student_Template.xlsx`);
+    XLSX.writeFile(wb, `${currentAdminCampus.replace(/[\\s\\-\\–]+/g, '_')}_Student_Template.xlsx`);
 }
 
 async function importExcel(event) {
@@ -1153,6 +1168,7 @@ async function importExcel(event) {
                         transport: row[11] ? String(row[11]).trim().toLowerCase() === "true" : false,
                         att: row[12] ? Number(row[12]) || 90 : 90,
                         pass: studentPass,
+                        totalFee: row[14] !== undefined && row[14] !== "" ? Number(String(row[14]).replace(/[,₹\\s]/g, "")) || 0 : 0,
                         results: []
                     });
                 }
@@ -1173,6 +1189,7 @@ async function importExcel(event) {
 
                 // 2. NON-DESTRUCTIVE MERGE: Update existing or append new students without wiping any old students
                 newStudents.forEach(stu => {
+                    if (stu.totalFee > 0 && !fees[stu.id]) fees[stu.id] = { total: stu.totalFee, paid: 0 };
                     const idx = allStudents.findIndex(s => s.id === stu.id);
                     if (idx > -1) {
                         allStudents[idx] = { ...allStudents[idx], ...stu };
@@ -1386,7 +1403,9 @@ async function saveStudent() {
         phone: document.getElementById("sphone").value, school: document.getElementById("sschool").value,
         course: courseVal, year: document.getElementById("year").value,
         campus: campusVal, transport: transportVal,
-        att: document.getElementById("att").value, pass: "pass123", results: []
+        att: document.getElementById("att").value,
+        totalFee: Number(document.getElementById("studentTotalFee").value) || 0,
+        pass: "pass123", results: []
     };
     
     if (edit) {
@@ -1406,7 +1425,9 @@ async function saveStudent() {
         let defaultTuition = COURSE_FEES[courseVal] || 100000;
         let defaultHostel = campusVal.includes("Campus") ? HOSTEL_FEE : 0;
         let defaultTransport = transportVal ? TRANSPORT_FEE : 0;
-        let initFee = { total: defaultTuition + defaultHostel + defaultTransport, paid: 0 };
+        let enteredTotalFee = Number(document.getElementById("studentTotalFee").value);
+        let initFee = { total: enteredTotalFee > 0 ? enteredTotalFee : (defaultTuition + defaultHostel + defaultTransport), paid: 0 };
+        student.totalFee = initFee.total;
         fees[id] = initFee;
 
         if (window.SchoolAPI) {
@@ -1446,6 +1467,8 @@ function editStudent(id) {
     document.getElementById("sschool").value = s.school || ""; document.getElementById("course").value = s.course;
     document.getElementById("year").value = s.year; document.getElementById("campus").value = s.campus;
     document.getElementById("transport").value = s.transport.toString(); document.getElementById("att").value = s.att;
+    const existingStudentFee = fees[s.id] || { total: s.totalFee || 0, paid: 0 };
+    document.getElementById("studentTotalFee").value = existingStudentFee.total || s.totalFee || "";
     showPage("students"); window.scrollTo(0,0);
 }
 
@@ -1456,7 +1479,7 @@ function deleteStudent(id) {
 function renderStudents() {
     let q = (document.getElementById("search").value || "").toLowerCase();
     let myStudents = getMyStudents();
-    document.getElementById("studentTable").innerHTML = myStudents.filter(s => (s.id + " " + s.name).toLowerCase().includes(q)).map(s => `<tr><td>${s.id}</td><td><strong style="font-size: 15px; color: #164e70;">${s.name}</strong></td><td>${(s.course||"").replace(/\bAP\s+EAPCET\b/gi,"EAPCET").replace(/\beapset\b/gi,"EAPCET")}</td><td>${s.year}</td><td>${s.campus}</td><td><strong>${s.att}%</strong></td>
+    document.getElementById("studentTable").innerHTML = myStudents.filter(s => (s.id + " " + s.name).toLowerCase().includes(q)).map(s => `<tr><td>${s.id}</td><td><strong style="font-size: 15px; color: #164e70;">${s.name}</strong></td><td>${(s.course||"").replace(/\bAP\s+EAPCET\b/gi,"EAPCET").replace(/\beapset\b/gi,"EAPCET")}</td><td>${s.year}</td><td>${s.campus}</td><td><strong>${s.att}%</strong></td><td>${money((fees[s.id] && fees[s.id].total) || s.totalFee || 0)}</td>
     <td><button class="light" onclick="editStudent('${s.id}')">Edit</button></td></tr>`).join("");
 }
 
@@ -1479,6 +1502,101 @@ function fillDropdowns() {
     });
 }
 
+function downloadFeeTemplate() {
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([
+        ["Student ID", "Total Fee", "Amount Paid"]
+    ]);
+    XLSX.utils.book_append_sheet(wb, ws, "Fees");
+    XLSX.writeFile(wb, "Student_Fee_Upload_Template.xlsx");
+}
+
+async function importFeeExcel(event) {
+    const file = event.target.files && event.target.files[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = async function(e) {
+        try {
+            const workbook = XLSX.read(new Uint8Array(e.target.result), { type: "array" });
+            const sheet = workbook.Sheets[workbook.SheetNames[0]];
+            const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false });
+            if (!rows || rows.length < 2) {
+                alert("The fee Excel file has no fee records.");
+                return;
+            }
+
+            const header = rows[0].map(v => String(v || "").trim().toLowerCase());
+            const idCol = header.findIndex(v => ["student id", "id"].includes(v));
+            const totalCol = header.findIndex(v => ["total fee", "total annual fee", "total"].includes(v));
+            const paidCol = header.findIndex(v => ["amount paid", "paid", "total fee paid"].includes(v));
+            if (idCol < 0 || totalCol < 0 || paidCol < 0) {
+                alert("Excel headers must include: Student ID, Total Fee, Amount Paid.");
+                return;
+            }
+
+            const updates = [];
+            const seen = new Set();
+            const invalidRows = [];
+            for (let i = 1; i < rows.length; i++) {
+                const row = rows[i];
+                if (!row || !row.length) continue;
+                const id = String(row[idCol] || "").trim();
+                if (!id) continue;
+
+                const total = Number(String(row[totalCol] ?? "").replace(/[,₹\s]/g, ""));
+                const paid = Number(String(row[paidCol] ?? "0").replace(/[,₹\s]/g, ""));
+                const student = allStudents.find(st => String(st.id).toLowerCase() === id.toLowerCase());
+
+                if (!student) { invalidRows.push(`Row ${i + 1}: Student ID ${id} not found`); continue; }
+                if (currentAdminCampus !== "All Campuses" && !matchCampus(student.campus, currentAdminCampus)) {
+                    invalidRows.push(`Row ${i + 1}: ${id} belongs to another campus`); continue;
+                }
+                if (!Number.isFinite(total) || !Number.isFinite(paid) || total <= 0 || paid < 0 || paid > total) {
+                    invalidRows.push(`Row ${i + 1}: Invalid total fee or amount paid for ${id}`); continue;
+                }
+                if (seen.has(id.toLowerCase())) {
+                    invalidRows.push(`Row ${i + 1}: Duplicate Student ID ${id}`); continue;
+                }
+                seen.add(id.toLowerCase());
+                updates.push({ student, id: student.id, total, paid });
+            }
+
+            if (!updates.length) {
+                alert("No valid fee rows found.\n" + invalidRows.slice(0, 10).join("\n"));
+                return;
+            }
+            if (!confirm(`Update fee records for ${updates.length} students? Existing records for other students will not be changed.`)) return;
+
+            let saved = 0;
+            for (const item of updates) {
+                try {
+                    if (window.SchoolAPI && typeof window.SchoolAPI.recordFee === "function") {
+                        await window.SchoolAPI.recordFee({ studentId: item.id, total: item.total, paid: item.paid });
+                    }
+                    fees[item.id] = { total: item.total, paid: item.paid };
+                    item.student.totalFee = item.total;
+                    saved++;
+                } catch (apiErr) {
+                    console.error("Fee upload failed for " + item.id, apiErr);
+                    invalidRows.push(`${item.id}: Cloud save failed (${apiErr.message})`);
+                }
+            }
+
+            persist();
+            renderAll();
+            alert(`Fee upload completed. Successfully processed ${saved} student(s).` +
+                (invalidRows.length ? `\n\nSkipped/failed rows:\n${invalidRows.slice(0, 12).join("\n")}` : ""));
+        } catch (err) {
+            console.error("Fee Excel import error:", err);
+            alert("Failed to read fee Excel file: " + err.message);
+        } finally {
+            event.target.value = "";
+        }
+    };
+    reader.readAsArrayBuffer(file);
+}
+
 function autofillFee() {
     let id = document.getElementById("feeStudent").value.trim();
     let student = getMyStudents().find(s => String(s.id).toLowerCase() === id.toLowerCase());
@@ -1496,7 +1614,7 @@ function autofillFee() {
         let defaultTuition = COURSE_FEES[student.course] || 100000;
         let defaultHostel = student.campus.includes("Campus") ? HOSTEL_FEE : 0;
         let defaultTransport = student.transport ? TRANSPORT_FEE : 0;
-        document.getElementById("feeTotal").value = defaultTuition + defaultHostel + defaultTransport;
+        document.getElementById("feeTotal").value = student.totalFee || (defaultTuition + defaultHostel + defaultTransport);
         document.getElementById("feePaid").value = 0; 
     }
 }
@@ -1516,6 +1634,7 @@ async function saveFee() {
 
     if (!id || total <= 0 || paid < 0 || paid > total) { alert("Please enter valid fee details."); return; }
     fees[id] = { total, paid };
+    allStudents[sIndex].totalFee = total;
     if (window.SchoolAPI) {
         try {
             await window.SchoolAPI.recordFee({ studentId: id, total, paid });
