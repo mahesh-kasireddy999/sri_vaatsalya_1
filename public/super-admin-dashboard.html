@@ -44,6 +44,8 @@ main{margin-left:250px;padding:25px;width:calc(100% - 250px)}
 .red{background:#dc4b4b;color:white}
 .light{background:#e8f0f6;color:#0d4e78}
 .tablewrap{overflow-x:auto}
+.all-students-scroll{max-height:280px;overflow-y:auto;overflow-x:auto;border:1px solid #e7edf2;border-radius:8px}
+.all-students-scroll thead th{position:sticky;top:0;z-index:2;background:#f0f5f8}
 table{width:100%;border-collapse:collapse;min-width:600px;font-size:13px}
 th,td{text-align:left;padding:13px;border-bottom:1px solid #e7edf2}
 th{background:#f0f5f8;color:#31536b}
@@ -254,8 +256,16 @@ main{margin-left:65px;width:calc(100% - 65px);padding:12px}
         </div>
     </div>
     <div class="card">
-        <h3 id="recentStudentsHeading">Recent Students (All Campuses)</h3>
-        <div class="tablewrap"><table><thead><tr><th>Student ID</th><th>Name</th><th>Course</th><th>Year</th><th>Campus</th><th style="text-align:center;">Actions</th></tr></thead><tbody id="recentStudents"></tbody></table></div>
+        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px;">
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                <h3 id="recentStudentsHeading" style="margin:0;">All Students (All Campuses)</h3>
+                <button id="deleteAllStudentsBtn" class="red" style="padding:6px 12px; font-size:12px; border-radius:6px; width:auto; margin:0;" onclick="selectAllStudentsForDelete()">🗑️ Delete All</button>
+                <button id="confirmBulkDeleteBtn" class="red" style="display:none; padding:6px 12px; font-size:12px; border-radius:6px; width:auto; margin:0; background:#991b1b;" onclick="deleteSelectedStudents()">Confirm Delete (<span id="selectedStudentsCount">0</span>)</button>
+                <button id="cancelBulkDeleteBtn" class="light" style="display:none; padding:6px 12px; font-size:12px; border-radius:6px; width:auto; margin:0;" onclick="clearStudentSelection()">Cancel</button>
+            </div>
+            <input type="text" id="allStudentsSearch" placeholder="🔍 Search by Student ID or Name..." oninput="renderAllStudentsTable()" style="margin:0; width:250px; max-width:100%; padding:8px 12px; font-size:13px; border:1px solid #cbd5e1; border-radius:6px;">
+        </div>
+        <div class="all-students-scroll"><table><thead><tr><th style="width:40px; text-align:center;"><input type="checkbox" id="selectAllVisibleCheckbox" title="Select/Unselect visible" onchange="toggleVisibleStudentsSelection(this.checked)" style="width:auto; margin:0; cursor:pointer;"></th><th>Student ID</th><th>Name</th><th>Course</th><th>Year</th><th>Campus</th><th style="text-align:center;">Actions</th></tr></thead><tbody id="recentStudents"></tbody></table></div>
     </div>
 </section>
 
@@ -890,20 +900,18 @@ async function deleteGalleryImage(id){
 const COURSE_FEES = { "MPC - JEE Advanced": 150000, "MPC - JEE Mains": 125000, "MPC - EAPCET": 100000, "MPC - AP EAPCET": 100000, "MPC - eapset": 100000, "BiPC - NEET": 150000, "BiPC - EAPCET": 100000, "BiPC - AP EAPCET": 100000, "BiPC - eapset": 100000 };
 const HOSTEL_FEE = 60000; const TRANSPORT_FEE = 15000;
 
-let allStudents = JSON.parse(localStorage.getItem("adminStudentsData") || "[]");
-let fees = JSON.parse(localStorage.getItem("adminFees") || "{}");
-let results = JSON.parse(localStorage.getItem("adminResults") || "[]");
-let achievements = JSON.parse(localStorage.getItem("adminAchievements") || "[]");
-let allNotices = JSON.parse(localStorage.getItem("allNotices") || "[]");
-let globalNotices = JSON.parse(localStorage.getItem("globalNotices") || "[]");
+let allStudents = [];
+let fees = {};
+let results = [];
+let achievements = [];
+let allNotices = [];
+let globalNotices = [];
+
+// Data is stored exclusively in MongoDB; clear any legacy browser cache keys
+["adminStudentsData", "adminFees", "adminResults", "adminAchievements", "adminNotices", "allNotices", "globalNotices"].forEach(k => localStorage.removeItem(k));
 
 function persist() {
-    localStorage.setItem("adminStudentsData", JSON.stringify(allStudents));
-    localStorage.setItem("adminFees", JSON.stringify(fees));
-    localStorage.setItem("adminResults", JSON.stringify(results));
-    localStorage.setItem("adminAchievements", JSON.stringify(achievements));
-    localStorage.setItem("allNotices", JSON.stringify(allNotices));
-    localStorage.setItem("globalNotices", JSON.stringify(globalNotices));
+    // No-op: all application data is persisted in MongoDB Atlas via SchoolAPI
 }
 
 function money(n) { return "₹" + Number(n || 0).toLocaleString("en-IN"); }
@@ -1680,10 +1688,77 @@ function renderDashboard() {
 
     const titleSuffix = currentGlobalCampus === CAMPUS_ALL ? "(All Campuses)" : `(${currentGlobalCampus})`;
     const heading = document.getElementById("recentStudentsHeading");
-    if (heading) heading.textContent = `Recent Students ${titleSuffix}`;
+    if (heading) heading.textContent = `All Students ${titleSuffix}`;
 
-    document.getElementById("recentStudents").innerHTML = filteredStudents.slice(-5).reverse().map(s => `
+    // Keep selection only for students that still exist in filteredStudents
+    const validIds = new Set(filteredStudents.map(s => String(s.id).trim().toUpperCase()));
+    selectedStudentIds.forEach(id => {
+        if (!validIds.has(id)) selectedStudentIds.delete(id);
+    });
+
+    renderAllStudentsTable(filteredStudents);
+}
+
+const selectedStudentIds = new Set();
+
+function getDashboardCampusStudents() {
+    return currentGlobalCampus === CAMPUS_ALL
+        ? allStudents
+        : allStudents.filter(s => isSameCampus(s.campus, currentGlobalCampus));
+}
+
+function updateBulkDeleteControls(visibleList) {
+    const count = selectedStudentIds.size;
+    const confirmBtn = document.getElementById("confirmBulkDeleteBtn");
+    const cancelBtn = document.getElementById("cancelBulkDeleteBtn");
+    const countSpan = document.getElementById("selectedStudentsCount");
+    const headerCheckbox = document.getElementById("selectAllVisibleCheckbox");
+
+    if (countSpan) countSpan.textContent = count;
+    if (confirmBtn) confirmBtn.style.display = count > 0 ? "inline-block" : "none";
+    if (cancelBtn) cancelBtn.style.display = count > 0 ? "inline-block" : "none";
+
+    if (headerCheckbox) {
+        if (visibleList.length === 0) {
+            headerCheckbox.checked = false;
+            headerCheckbox.indeterminate = false;
+        } else {
+            const selectedVisible = visibleList.filter(s => selectedStudentIds.has(String(s.id).trim().toUpperCase())).length;
+            headerCheckbox.checked = selectedVisible === visibleList.length;
+            headerCheckbox.indeterminate = selectedVisible > 0 && selectedVisible < visibleList.length;
+        }
+    }
+}
+
+function renderAllStudentsTable(campusStudents) {
+    const baseList = Array.isArray(campusStudents) ? campusStudents : getDashboardCampusStudents();
+    const searchEl = document.getElementById("allStudentsSearch");
+    const query = searchEl ? searchEl.value.trim().toLowerCase() : "";
+
+    const displayList = query
+        ? baseList.filter(s =>
+            (s.id && String(s.id).toLowerCase().includes(query)) ||
+            (s.name && String(s.name).toLowerCase().includes(query))
+          )
+        : baseList;
+
+    const tbody = document.getElementById("recentStudents");
+    if (!tbody) return;
+
+    if (displayList.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; color:#64748b; padding:20px;">No students found.</td></tr>`;
+        updateBulkDeleteControls([]);
+        return;
+    }
+
+    tbody.innerHTML = displayList.map(s => {
+        const cleanId = String(s.id).trim().toUpperCase();
+        const isChecked = selectedStudentIds.has(cleanId) ? "checked" : "";
+        return `
         <tr>
+            <td style="text-align:center;">
+                <input type="checkbox" class="student-select-cb" data-id="${cleanId}" ${isChecked} onchange="toggleStudentSelection('${cleanId}', this.checked)" style="width:auto; margin:0; cursor:pointer;">
+            </td>
             <td><strong>${s.id}</strong></td>
             <td>${s.name}</td>
             <td>${s.course || '—'}</td>
@@ -1692,8 +1767,98 @@ function renderDashboard() {
             <td style="text-align:center;">
                 <button class="red" style="padding: 4px 10px; font-size: 11px; border-radius: 4px;" onclick="deleteStudentPermanently('${s.id}')">🗑️ Delete</button>
             </td>
-        </tr>
-    `).join("");
+        </tr>`;
+    }).join("");
+
+    updateBulkDeleteControls(displayList);
+}
+
+function selectAllStudentsForDelete() {
+    const baseList = getDashboardCampusStudents();
+    if (baseList.length === 0) {
+        alert("No students available to select.");
+        return;
+    }
+    baseList.forEach(s => selectedStudentIds.add(String(s.id).trim().toUpperCase()));
+    renderAllStudentsTable(baseList);
+}
+
+function toggleStudentSelection(studentId, isSelected) {
+    const cleanId = String(studentId).trim().toUpperCase();
+    if (isSelected) {
+        selectedStudentIds.add(cleanId);
+    } else {
+        selectedStudentIds.delete(cleanId);
+    }
+    const baseList = getDashboardCampusStudents();
+    const searchEl = document.getElementById("allStudentsSearch");
+    const query = searchEl ? searchEl.value.trim().toLowerCase() : "";
+    const visibleList = query
+        ? baseList.filter(s =>
+            (s.id && String(s.id).toLowerCase().includes(query)) ||
+            (s.name && String(s.name).toLowerCase().includes(query))
+          )
+        : baseList;
+    updateBulkDeleteControls(visibleList);
+}
+
+function toggleVisibleStudentsSelection(isSelected) {
+    const baseList = getDashboardCampusStudents();
+    const searchEl = document.getElementById("allStudentsSearch");
+    const query = searchEl ? searchEl.value.trim().toLowerCase() : "";
+    const visibleList = query
+        ? baseList.filter(s =>
+            (s.id && String(s.id).toLowerCase().includes(query)) ||
+            (s.name && String(s.name).toLowerCase().includes(query))
+          )
+        : baseList;
+
+    visibleList.forEach(s => {
+        const cleanId = String(s.id).trim().toUpperCase();
+        if (isSelected) selectedStudentIds.add(cleanId);
+        else selectedStudentIds.delete(cleanId);
+    });
+    renderAllStudentsTable(baseList);
+}
+
+function clearStudentSelection() {
+    selectedStudentIds.clear();
+    renderAllStudentsTable();
+}
+
+async function deleteSelectedStudents() {
+    const idsToDelete = Array.from(selectedStudentIds);
+    if (idsToDelete.length === 0) {
+        alert("No students selected for deletion.");
+        return;
+    }
+
+    if (!confirm(`⚠️ Confirm Bulk Student Deletion\n\nAre you sure you want to permanently delete ${idsToDelete.length} selected student(s)?\n\nThis will permanently erase their profiles, login credentials, fee records, and attendance records.\n\nThis action cannot be undone.`)) {
+        return;
+    }
+
+    try {
+        if (window.SchoolAPI && typeof window.SchoolAPI.bulkDeleteStudents === 'function') {
+            await window.SchoolAPI.bulkDeleteStudents(idsToDelete);
+        }
+
+        const deleteSet = new Set(idsToDelete);
+        allStudents = allStudents.filter(s => !deleteSet.has(String(s.id).trim().toUpperCase()));
+        idsToDelete.forEach(id => {
+            if (fees && fees[id]) delete fees[id];
+        });
+
+        selectedStudentIds.clear();
+        persist();
+        renderDashboard();
+        if (typeof calculateTargets === 'function') calculateTargets();
+        if (typeof renderAdminPerformance === 'function') renderAdminPerformance();
+
+        alert(`✅ Successfully deleted ${idsToDelete.length} student(s).`);
+    } catch (err) {
+        console.error("Bulk delete students error:", err);
+        alert("❌ Failed to delete selected students: " + (err.message || err));
+    }
 }
 
 /* =====================================================================
@@ -1851,8 +2016,8 @@ function superAutofillFee() {
         if (document.getElementById("feePaid")) document.getElementById("feePaid").value = "";
         return;
     }
-    const f = fees[id] || { total: (s.fee || 100000), paid: 0 };
-    if (document.getElementById("feeTotal")) document.getElementById("feeTotal").value = f.total || s.fee || 100000;
+    const f = fees[id] || { total: (s.fee !== undefined ? s.fee : 0), paid: 0 };
+    if (document.getElementById("feeTotal")) document.getElementById("feeTotal").value = f.total !== undefined ? f.total : 0;
     if (document.getElementById("feePaid")) document.getElementById("feePaid").value = f.paid !== undefined ? f.paid : 0;
 }
 
@@ -1864,19 +2029,23 @@ async function superSaveFee() {
         return;
     }
     const s = allStudents.find(x => x.id === id);
+    const totalInput = document.getElementById("feeTotal");
     const paidInput = document.getElementById("feePaid");
+    const newTotal = Number(totalInput ? totalInput.value : 0);
     const newPaid = Number(paidInput ? paidInput.value : 0);
-    if (isNaN(newPaid) || newPaid < 0) {
-        alert("⚠️ Please enter a valid non-negative paid amount.");
+    if (isNaN(newTotal) || newTotal < 0 || isNaN(newPaid) || newPaid < 0) {
+        alert("⚠️ Please enter valid non-negative fee amounts.");
         return;
     }
 
     if (!fees[id]) {
-        fees[id] = { total: (s && s.fee) || 100000, paid: 0, history: [] };
+        fees[id] = { total: newTotal, paid: 0, history: [] };
     }
-    const totalFee = Number(fees[id].total) || (s && s.fee) || 100000;
+    const totalFee = newTotal;
     const oldPaid = Number(fees[id].paid) || 0;
+    fees[id].total = totalFee;
     fees[id].paid = newPaid;
+    if (s) s.totalFee = totalFee;
 
     if (!fees[id].history) fees[id].history = [];
     const diff = newPaid - oldPaid;
@@ -1927,8 +2096,8 @@ function renderFilteredFees() {
         if (!matchGroup(s.course, fGroup)) return false;
         if (!matchExam(s.course, fExam)) return false;
 
-        let f = fees[s.id] || { total: (s.fee || 100000), paid: 0 };
-        let termFee = (Number(f.total) || 100000) / 3;
+        let f = fees[s.id] || { total: (s.fee !== undefined ? s.fee : 0), paid: 0 };
+        let termFee = Number(f.total || 0) / 3;
         let paidForThisTerm = Math.min(Math.max(0, (Number(f.paid) || 0) - (termNum - 1) * termFee), termFee);
 
         let status = "Not Paid";
@@ -1954,8 +2123,8 @@ function renderFilteredFees() {
     }
 
     tableEl.innerHTML = filtered.map(s => {
-        let f = fees[s.id] || { total: (s.fee || 100000), paid: 0 };
-        let total = Number(f.total) || (s.fee || 100000);
+        let f = fees[s.id] || { total: (s.fee !== undefined ? s.fee : 0), paid: 0 };
+        let total = f.total !== undefined ? Number(f.total) : Number(s.fee || 0);
         let paid = Number(f.paid) || 0;
         let dueAmount = Math.max(0, total - paid);
         let termFee = total / 3;
@@ -2144,13 +2313,53 @@ function openStudentTermFeeModal(studentId) {
     document.body.insertAdjacentHTML('beforeend', modalHtml);
 }
 
+let lastCloudSyncSig = '';
+let cloudSyncInFlight = false;
+
+async function refreshFromCloud(roleType) {
+    if (!window.SchoolAPI || cloudSyncInFlight || document.hidden) return;
+    cloudSyncInFlight = true;
+    try {
+        const data = await window.SchoolAPI.syncDashboard(roleType || 'superadmin');
+        if (!data) return;
+        const sig = JSON.stringify({
+            s: (data.students || []).map(x => [x.id, x.name, x.att, x.campus, (x.results || []).length]),
+            f: Object.entries(data.fees || {}).map(([k, v]) => [k, v.total, v.paid])
+        });
+        if (sig !== lastCloudSyncSig) {
+            lastCloudSyncSig = sig;
+            if (Array.isArray(data.students)) allStudents = data.students;
+            if (data.fees) fees = data.fees;
+            if (Array.isArray(data.notices)) {
+                allNotices = data.notices;
+                globalNotices = data.notices;
+            }
+            if (Array.isArray(data.achievements)) achievements = data.achievements;
+            enrichAllStudents();
+            renderAll();
+        }
+    } catch (e) {
+        // Ignore transient background sync errors
+    } finally {
+        cloudSyncInFlight = false;
+    }
+}
+
+function startCloudAutoSync(roleType) {
+    window.addEventListener('focus', () => refreshFromCloud(roleType));
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) refreshFromCloud(roleType);
+    });
+    setInterval(() => refreshFromCloud(roleType), 15000);
+}
+
 /* ================= BOOT ================= */
 window.onload = async function() {
     if (window.SchoolAPI) {
         try {
             const data = await window.SchoolAPI.syncDashboard('superadmin');
-            if (data && data.students && data.students.length > 0) allStudents = data.students;
-            if (data && data.fees && Object.keys(data.fees).length > 0) fees = data.fees;
+            if (data && Array.isArray(data.students)) allStudents = data.students;
+            if (data && data.fees) fees = data.fees;
             if (data && Array.isArray(data.notices)) {
                 allNotices = data.notices;
                 globalNotices = data.notices;
@@ -2200,6 +2409,7 @@ window.onload = async function() {
     initAnalyticsPage();
     initFeesPage();
     await loadAdminAccounts(); // Load admins from DB on every page load
+    startCloudAutoSync('superadmin');
 };
 
 /* ================= SEARCH & DELETE STUDENT BY ID ================= */

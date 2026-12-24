@@ -118,14 +118,18 @@ const seedDB = async () => {
           content: 'The second round of statewide mock tests will begin from Monday. All students are required to report at 8:30 AM.',
           type: 'global',
           campus: 'All Campuses',
-          postedBy: 'SUPERADMIN'
+          postedBy: 'SUPERADMIN',
+          senderName: 'Chief Administrator',
+          senderRole: 'superadmin'
         },
         {
           title: 'Term Fee Due Notice',
           content: 'Kindly clear the remaining second-term fee balance by the end of this month to avoid late fee penalties.',
           type: 'global',
           campus: 'All Campuses',
-          postedBy: 'ADMIN'
+          postedBy: 'ADMIN',
+          senderName: 'Campus Admin',
+          senderRole: 'admin'
         }
       ]);
       console.log('✓ Sample Notices created');

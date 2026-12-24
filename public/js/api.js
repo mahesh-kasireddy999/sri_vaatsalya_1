@@ -103,6 +103,13 @@ window.SchoolAPI = {
     });
   },
 
+  async bulkDeleteStudents(ids) {
+    return await this.request('/api/students/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids })
+    });
+  },
+
   // ================= FEES =================
   async getFees(params = {}) {
     const query = new URLSearchParams(params).toString();
@@ -120,6 +127,13 @@ window.SchoolAPI = {
     return await this.request('/api/fees/payment', {
       method: 'POST',
       body: JSON.stringify(data)
+    });
+  },
+
+  async bulkRecordFees(payments) {
+    return await this.request('/api/fees/bulk-payment', {
+      method: 'POST',
+      body: JSON.stringify({ payments })
     });
   },
 

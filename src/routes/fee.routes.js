@@ -116,8 +116,10 @@ router.post('/payment', protect, authorize('admin', 'superadmin'), async (req, r
       history: []
     };
 
-    // Update total fee if provided
-    const newTotal = total !== undefined ? Number(total) : current.total;
+    // Only superadmin can edit totalFee on an existing fee record; admin can only add payments
+    const newTotal = (req.user.role === 'superadmin' && total !== undefined)
+      ? Number(total)
+      : (fee ? current.total : (total !== undefined ? Number(total) : 0));
 
     // Update paid amount
     let newPaid = current.paid;
@@ -157,6 +159,136 @@ router.post('/payment', protect, authorize('admin', 'superadmin'), async (req, r
       success: true,
       message: 'Fee updated successfully.',
       fee: normalizeFee(updatedFee)
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// @route   POST /api/fees/bulk-payment
+// Body: { payments: [{ studentId, addPayment, total, paid, receiptNo, notes }] }
+router.post('/bulk-payment', protect, authorize('admin', 'superadmin'), async (req, res) => {
+  try {
+    const { payments } = req.body;
+    if (!Array.isArray(payments) || payments.length === 0) {
+      return res.status(400).json({ success: false, message: 'Array of payments is required.' });
+    }
+
+    const cleanIds = [...new Set(payments.map(p => p && p.studentId ? String(p.studentId).trim().toUpperCase() : '').filter(Boolean))];
+    if (cleanIds.length === 0) {
+      return res.status(400).json({ success: false, message: 'No valid studentIds provided.' });
+    }
+
+    // Batch-fetch all students & fees in 2 queries instead of N*3 sequential queries
+    const [studentDocs, feeDocs] = await Promise.all([
+      Students.find({ id: { $in: cleanIds } }),
+      Fees.find({ studentId: { $in: cleanIds } })
+    ]);
+
+    const studentMap = new Map(studentDocs.map(s => [String(s.id).trim().toUpperCase(), s]));
+    const feeMapById = new Map(feeDocs.map(f => [String(f.studentId).trim().toUpperCase(), f]));
+
+    let updatedCount = 0;
+    const errors = [];
+    const updatedFees = {};
+    const bulkOps = [];
+    const nedbUpdates = [];
+
+    for (const item of payments) {
+      if (!item || !item.studentId) continue;
+      const cleanId = String(item.studentId).trim().toUpperCase();
+
+      const student = studentMap.get(cleanId);
+      if (!student) {
+        errors.push({ studentId: cleanId, reason: 'Student not found.' });
+        continue;
+      }
+
+      if (req.user.role === 'admin' && !isSameCampus(student.campus, req.user.campus)) {
+        errors.push({ studentId: cleanId, reason: 'Access Denied: Student belongs to another campus.' });
+        continue;
+      }
+
+      const fee = feeMapById.get(cleanId);
+      const current = fee ? normalizeFee(fee) : { studentId: cleanId, total: 0, paid: 0, history: [] };
+
+      const newTotal = (req.user.role === 'superadmin' && item.total !== undefined)
+        ? Number(item.total)
+        : (fee ? current.total : (item.total !== undefined ? Number(item.total) : 0));
+
+      let newPaid = current.paid;
+      const newHistory = Array.isArray(current.history) ? [...current.history] : [];
+
+      if (item.addPayment !== undefined && Number(item.addPayment) >= 0) {
+        const addAmt = Number(item.addPayment);
+        newPaid = current.paid + addAmt;
+        if (addAmt > 0) {
+          newHistory.push({
+            amount:      addAmt,
+            date:        new Date().toISOString().split('T')[0],
+            receiptNo:   item.receiptNo || `REC-${Date.now().toString().slice(-6)}`,
+            notes:       item.notes || 'Bulk CSV Fee Payment',
+            collectedBy: req.user.username || req.user.name || 'Admin',
+            adminCampus: req.user.campus || ''
+          });
+        }
+      } else if (item.paid !== undefined) {
+        newPaid = Number(item.paid);
+      } else {
+        continue;
+      }
+
+      const newDue = Math.max(0, newTotal - newPaid);
+      const newStatus = newPaid === 0 ? 'Pending' : (newTotal > 0 && newPaid >= newTotal) ? 'Paid' : 'Partial';
+
+      const updateFields = {
+        studentName:    student.name || cleanId,
+        course:         student.course || '',
+        year:           student.year || '',
+        totalFee:       newTotal,
+        paidAmount:     newPaid,
+        dueAmount:      newDue,
+        status:         newStatus,
+        paymentHistory: newHistory
+      };
+
+      bulkOps.push({
+        updateOne: {
+          filter: { studentId: cleanId },
+          update: { $set: updateFields },
+          upsert: true
+        }
+      });
+      nedbUpdates.push({ cleanId, updateFields });
+
+      updatedFees[cleanId] = {
+        total:   newTotal,
+        paid:    newPaid,
+        due:     newDue,
+        status:  newStatus,
+        history: newHistory
+      };
+      updatedCount++;
+    }
+
+    const mongoose = require('mongoose');
+    if (bulkOps.length > 0) {
+      if (mongoose.connection.readyState === 1) {
+        const FeeModel = require('../models/Fee');
+        await FeeModel.bulkWrite(bulkOps, { ordered: false });
+      } else {
+        await Promise.all(
+          nedbUpdates.map(u => Fees.update({ studentId: u.cleanId }, { $set: u.updateFields }, { upsert: true }))
+        );
+      }
+    }
+
+    res.json({
+      success: true,
+      updatedCount,
+      errors,
+      fees: updatedFees,
+      message: `Updated ${updatedCount} fee record(s).`
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });

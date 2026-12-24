@@ -164,6 +164,8 @@ const seedDB = async () => {
         priority: 'Important',
         postedBy: 'SUPERADMIN',
         sender: 'Administrator',
+        senderName: 'Chief Administrator',
+        senderRole: 'superadmin',
         date: new Date().toISOString().split('T')[0]
       });
       console.log('✓ Seeding complete.');

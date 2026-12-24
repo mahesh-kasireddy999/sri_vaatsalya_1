@@ -262,8 +262,8 @@ main{margin-left:65px;width:calc(100% - 65px);padding:12px}
     <div class="card" style="background:#f0f5f8;border:1px dashed #164e70;">
         <h3>📥 Bulk Upload Fee Details (Excel / CSV)</h3>
         <p style="font-size:13px;margin-bottom:15px;color:#31536b;">
-            Upload fee details for existing students. Required columns: <strong>Student ID, Total Fee, Amount Paid</strong>.
-            Existing fee records for matching students will be updated; other students will remain unchanged.
+            Upload fee payments for existing students. Required columns: <strong>Student ID, Add Fee Amount (₹)</strong>.
+            The entered amount will be added to each student's paid fee; rows with 0 or blank amounts are skipped.
         </p>
         <div class="actions">
             <button type="button" class="light" onclick="downloadFeeTemplate()">⬇ 1. Download Fee Template</button>
@@ -273,19 +273,24 @@ main{margin-left:65px;width:calc(100% - 65px);padding:12px}
             </label>
         </div>
     </div>
-    <!-- Update Single Fee Card -->
+    <!-- Add Single Fee Card -->
     <div class="card">
-        <h3>Update Student Fee</h3>
+        <h3>Add Student Fee</h3>
         <label for="feeStudent">Select Student</label>
         <input type="text" id="feeStudent" list="feeStudentOptions"
                placeholder="Type Student ID (e.g. SVC1)" autocomplete="off"
                oninput="autofillFee()">
         <datalist id="feeStudentOptions"></datalist>
+        <div id="feeCurrentSummary" style="display:none; background:#f0f5f8; border:1px solid #cbd5e1; border-radius:6px; padding:10px 12px; margin:8px 0 12px; font-size:13px; color:#164e70;"></div>
         <div class="formgrid">
-            <div><label>Total Annual Fee (₹)</label><input type="number" id="feeTotal" placeholder="Enter total fee"></div>
-            <div><label>Amount Paid (₹)</label><input type="number" id="feePaid" placeholder="Enter paid amount"></div>
+            <div><label>Total Annual Fee (₹) <span style="font-size:11px; color:#64748b;">(View Only)</span></label><input type="number" id="feeTotal" placeholder="0" readonly style="background:#f1f5f9; cursor:not-allowed;"></div>
+            <div><label>Already Paid (₹)</label><input type="number" id="feeAlreadyPaid" placeholder="0" readonly style="background:#f1f5f9;"></div>
         </div>
-        <button class="primary" onclick="saveFee()">Update Fee Record</button>
+        <div style="margin-top:8px;">
+            <label>Add Fee Amount (₹)</label>
+            <input type="number" id="feePaid" placeholder="Enter fee amount to add">
+        </div>
+        <button class="primary" onclick="saveFee()">Add Fee</button>
     </div>
 
     <!-- NEW Global Fee Filter Section (Dropdowns) -->
@@ -715,20 +720,19 @@ function updateAdminHeader() {
 }
 updateAdminHeader();
 
-let allStudents = JSON.parse(localStorage.getItem("adminStudentsData") || "[]");
-let fees = JSON.parse(localStorage.getItem("adminFees") || "{}");
-let results = JSON.parse(localStorage.getItem("adminResults") || "[]");
-let achievements = JSON.parse(localStorage.getItem("adminAchievements") || "[]");
+let allStudents = [];
+let fees = {};
+let results = [];
+let achievements = [];
 
-let globalNotices = JSON.parse(localStorage.getItem("globalNotices") || "[]");
-let adminNotices = JSON.parse(localStorage.getItem("adminNotices") || "[]");
+let globalNotices = [];
+let adminNotices = [];
+
+// Data is stored exclusively in MongoDB; clear any legacy browser cache keys
+["adminStudentsData", "adminFees", "adminResults", "adminAchievements", "adminNotices", "allNotices", "globalNotices"].forEach(k => localStorage.removeItem(k));
 
 function persist() {
-    localStorage.setItem("adminStudentsData", JSON.stringify(allStudents));
-    localStorage.setItem("adminFees", JSON.stringify(fees));
-    localStorage.setItem("adminResults", JSON.stringify(results));
-    localStorage.setItem("adminAchievements", JSON.stringify(achievements));
-    localStorage.setItem("adminNotices", JSON.stringify(adminNotices));
+    // No-op: all application data is persisted in MongoDB Atlas via SchoolAPI
 }
 
 function clearResultsSearch(inputId, renderFunction) {
@@ -1131,46 +1135,107 @@ async function importExcel(event) {
             const workbook = XLSX.read(data, {type: 'array', cellDates: true});
             const worksheet = workbook.Sheets[workbook.SheetNames[0]];
             const jsonData = XLSX.utils.sheet_to_json(worksheet, {header: 1, raw: false});
-            
+            const rawHeaders = (jsonData[0] || []).map(h =>
+                String(h || "").replace(/^\uFEFF/, "").trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()
+            );
+
+            // Build header index map so CSVs with any column subset, formatting, or order work accurately
+            const hasHeaderRow = rawHeaders.some(h =>
+                h === "student id" || h === "id" || h === "name" || h === "student name" || (h.includes("total") && h.includes("fee"))
+            );
+            const findCol = (aliases, fallbackIdx, fuzzyFn) => {
+                for (const alias of aliases) {
+                    const idx = rawHeaders.indexOf(alias);
+                    if (idx !== -1) return idx;
+                }
+                if (fuzzyFn) {
+                    const fIdx = rawHeaders.findIndex(fuzzyFn);
+                    if (fIdx !== -1) return fIdx;
+                }
+                return hasHeaderRow ? -1 : fallbackIdx;
+            };
+
+            const col = {
+                id: findCol(["student id", "id", "roll no", "admission no"], 0),
+                name: findCol(["name", "student name"], 1),
+                dob: findCol(["dob", "date of birth"], 2),
+                gender: findCol(["gender", "sex"], 3),
+                father: findCol(["father", "father name", "father s name", "fathers name"], 4),
+                mother: findCol(["mother", "mother name", "mother s name", "mothers name"], 5),
+                phone: findCol(["phone", "mobile", "phone number", "contact"], 6),
+                school: findCol(["school", "previous school"], 7),
+                course: findCol(["course", "group"], 8),
+                year: findCol(["year", "academic year"], 9),
+                campus: findCol(["campus"], 10),
+                transport: findCol(["transport", "bus"], 11),
+                att: findCol(["attendance", "att"], 12),
+                pass: findCol(["password", "pass"], 13),
+                totalFee: findCol(
+                    ["total fee", "total fees", "total annual fee", "student total fee", "fee", "fees", "totalfee", "annual fee", "fee amount", "total fee inr", "total fee rs"],
+                    14,
+                    h => (h.includes("total") && h.includes("fee")) || h === "fees" || h === "fee"
+                )
+            };
+
+            const cell = (row, idx) => (idx >= 0 && row[idx] !== undefined && row[idx] !== null) ? String(row[idx]).trim() : "";
+
             let newStudents = [];
             for (let i = 1; i < jsonData.length; i++) {
                 let row = jsonData[i];
-                if (!row || row.length < 2) continue;
-                let id = String(row[0] || "").trim().toUpperCase();
-                let name = String(row[1] || "").trim();
+                if (!row || row.length === 0) continue;
+                let id = cell(row, col.id).toUpperCase();
+                let name = cell(row, col.name);
                 if (!id || !name || id === "STUDENT ID" || id === "ID") continue;
-                
-                // Robust date of birth parsing into standard YYYY-MM-DD
-                let formattedDob = parseExcelDob(row[2]);
+                if (/^(pocket money|material fees?|tuition fees?|tution fees?|total)$/i.test(name)) continue;
 
-                // STRICT: Always assign current admin's campus
-                let assignedCampus = currentAdminCampus;
-                    
-                let assignedGender = row[3] ? String(row[3]).trim() : "Male";
-                if (currentAdminCampus.includes("Girls") || currentAdminCampus.includes("girl")) assignedGender = "Female";
-                if (currentAdminCampus.includes("Boys") || currentAdminCampus.includes("boy")) assignedGender = "Male";
+                const stuObj = {
+                    id,
+                    name,
+                    campus: currentAdminCampus
+                };
 
-                let studentPass = row[13] ? String(row[13]).trim() : "pass123";
+                const dobRaw = cell(row, col.dob);
+                if (dobRaw) stuObj.dob = parseExcelDob(dobRaw);
 
-                if (id && name && !newStudents.some(s => s.id === id)) {
-                    newStudents.push({
-                        id,
-                        name,
-                        dob: formattedDob,
-                        gender: assignedGender,
-                        father: row[4] ? String(row[4]).trim() : "",
-                        mother: row[5] ? String(row[5]).trim() : "",
-                        phone: row[6] ? String(row[6]).trim() : "",
-                        school: row[7] ? String(row[7]).trim() : "",
-                        course: row[8] ? String(row[8]).trim() : "BiPC - NEET",
-                        year: row[9] ? String(row[9]).trim() : "1st Year",
-                        campus: assignedCampus,
-                        transport: row[11] ? String(row[11]).trim().toLowerCase() === "true" : false,
-                        att: row[12] ? Number(row[12]) || 90 : 90,
-                        pass: studentPass,
-                        totalFee: row[14] !== undefined && row[14] !== "" ? Number(String(row[14]).replace(/[,₹\\s]/g, "")) || 0 : 0,
-                        results: []
-                    });
+                const genderVal = cell(row, col.gender);
+                if (genderVal) stuObj.gender = genderVal;
+
+                const fatherVal = cell(row, col.father);
+                if (fatherVal) stuObj.father = fatherVal;
+
+                const motherVal = cell(row, col.mother);
+                if (motherVal) stuObj.mother = motherVal;
+
+                const phoneVal = cell(row, col.phone);
+                if (phoneVal) stuObj.phone = phoneVal;
+
+                const schoolVal = cell(row, col.school);
+                if (schoolVal) stuObj.school = schoolVal;
+
+                const courseVal = cell(row, col.course);
+                if (courseVal) stuObj.course = courseVal;
+
+                const yearVal = cell(row, col.year);
+                if (yearVal) stuObj.year = yearVal;
+
+                const transportVal = cell(row, col.transport);
+                if (transportVal) stuObj.transport = transportVal.toLowerCase() === "true" || transportVal.toLowerCase() === "yes";
+
+                const attVal = cell(row, col.att);
+                if (attVal && !isNaN(Number(attVal))) stuObj.att = Number(attVal);
+
+                const passVal = cell(row, col.pass);
+                if (passVal) stuObj.pass = passVal;
+
+                const feeRaw = cell(row, col.totalFee);
+                if (feeRaw !== "") {
+                    const m = feeRaw.replace(/,/g, "").match(/\d+(?:\.\d+)?/);
+                    const parsedFee = m ? Number(m[0]) : NaN;
+                    if (!isNaN(parsedFee) && parsedFee >= 0) stuObj.totalFee = parsedFee;
+                }
+
+                if (!newStudents.some(s => s.id === id)) {
+                    newStudents.push(stuObj);
                 }
             }
 
@@ -1184,12 +1249,16 @@ async function importExcel(event) {
                         });
                     } catch (apiErr) {
                         console.error("Bulk upload API error:", apiErr);
+                        alert("❌ Failed to save CSV students to MongoDB: " + (apiErr.message || apiErr));
+                        return;
                     }
                 }
 
                 // 2. NON-DESTRUCTIVE MERGE: Update existing or append new students without wiping any old students
                 newStudents.forEach(stu => {
-                    if (stu.totalFee > 0 && !fees[stu.id]) fees[stu.id] = { total: stu.totalFee, paid: 0 };
+                    if (stu.totalFee > 0) {
+                        fees[stu.id] = { ...(fees[stu.id] || { paid: 0 }), total: stu.totalFee };
+                    }
                     const idx = allStudents.findIndex(s => s.id === stu.id);
                     if (idx > -1) {
                         allStudents[idx] = { ...allStudents[idx], ...stu };
@@ -1198,12 +1267,16 @@ async function importExcel(event) {
                     }
                 });
 
-                // 3. Re-sync from server to ensure complete consistency with cloud
+                // 3. Re-sync students & fees from server to ensure complete consistency with cloud
                 if (window.SchoolAPI) {
                     try {
                         const cloudStudents = await window.SchoolAPI.getStudents();
                         if (cloudStudents && cloudStudents.length > 0) {
                             allStudents = cloudStudents;
+                        }
+                        const cloudFees = await window.SchoolAPI.getFees();
+                        if (cloudFees) {
+                            fees = cloudFees;
                         }
                     } catch (e) {}
                 }
@@ -1410,34 +1483,40 @@ async function saveStudent() {
     
     if (edit) {
         let index = allStudents.findIndex(s => s.id === edit);
-        student.results = allStudents[index].results || []; 
-        allStudents[index] = student;
-        if (window.SchoolAPI) {
-            try {
-                await window.SchoolAPI.updateStudent(edit, student);
-            } catch (err) {
-                console.error("API Sync Error:", err);
-                alert("Warning: Could not update on cloud database: " + err.message);
-            }
+        student.results = (index > -1 && allStudents[index].results) ? allStudents[index].results : [];
+        if (!window.SchoolAPI) {
+            alert("❌ API helper not loaded. Cannot save to MongoDB.");
+            return;
+        }
+        try {
+            const updated = await window.SchoolAPI.updateStudent(edit, student);
+            if (index > -1) allStudents[index] = updated || student;
+        } catch (err) {
+            console.error("API Sync Error:", err);
+            alert("❌ Failed to update student in MongoDB: " + err.message);
+            return;
         }
     } else {
-        allStudents.push(student);
         let defaultTuition = COURSE_FEES[courseVal] || 100000;
         let defaultHostel = campusVal.includes("Campus") ? HOSTEL_FEE : 0;
         let defaultTransport = transportVal ? TRANSPORT_FEE : 0;
         let enteredTotalFee = Number(document.getElementById("studentTotalFee").value);
         let initFee = { total: enteredTotalFee > 0 ? enteredTotalFee : (defaultTuition + defaultHostel + defaultTransport), paid: 0 };
         student.totalFee = initFee.total;
-        fees[id] = initFee;
 
-        if (window.SchoolAPI) {
-            try {
-                await window.SchoolAPI.addStudent(student);
-                await window.SchoolAPI.recordFee({ studentId: id, total: initFee.total, paid: 0 }).catch(() => {});
-            } catch (err) {
-                console.error("API Sync Error:", err);
-                alert("Warning: Could not save to cloud database: " + err.message);
-            }
+        if (!window.SchoolAPI) {
+            alert("❌ API helper not loaded. Cannot save to MongoDB.");
+            return;
+        }
+        try {
+            const created = await window.SchoolAPI.addStudent(student);
+            await window.SchoolAPI.recordFee({ studentId: id, total: initFee.total, paid: 0 }).catch(() => {});
+            allStudents.push(created || student);
+            fees[id] = initFee;
+        } catch (err) {
+            console.error("API Sync Error:", err);
+            alert("❌ Failed to save student to MongoDB: " + err.message);
+            return;
         }
     }
     
@@ -1505,7 +1584,7 @@ function fillDropdowns() {
 function downloadFeeTemplate() {
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.aoa_to_sheet([
-        ["Student ID", "Total Fee", "Amount Paid"]
+        ["Student ID", "Add Fee Amount (₹)"]
     ]);
     XLSX.utils.book_append_sheet(wb, ws, "Fees");
     XLSX.writeFile(wb, "Student_Fee_Upload_Template.xlsx");
@@ -1522,71 +1601,160 @@ async function importFeeExcel(event) {
             const sheet = workbook.Sheets[workbook.SheetNames[0]];
             const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false });
             if (!rows || rows.length < 2) {
-                alert("The fee Excel file has no fee records.");
+                alert("The fee CSV/Excel file has no fee records.");
                 return;
             }
 
-            const header = rows[0].map(v => String(v || "").trim().toLowerCase());
-            const idCol = header.findIndex(v => ["student id", "id"].includes(v));
+            const header = rows[0].map(v =>
+                String(v || "").replace(/^\uFEFF/, "").trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()
+            );
+            const idCol = header.findIndex(v => ["student id", "id", "roll no"].includes(v));
+            const addFeeCol = header.findIndex(v =>
+                ["add fee amount", "add fee", "add payment", "fee amount", "installment"].includes(v) ||
+                (v.includes("add") && v.includes("fee"))
+            );
             const totalCol = header.findIndex(v => ["total fee", "total annual fee", "total"].includes(v));
             const paidCol = header.findIndex(v => ["amount paid", "paid", "total fee paid"].includes(v));
-            if (idCol < 0 || totalCol < 0 || paidCol < 0) {
-                alert("Excel headers must include: Student ID, Total Fee, Amount Paid.");
+
+            const isAddFeeMode = idCol >= 0 && addFeeCol >= 0;
+            const isLegacyMode = idCol >= 0 && totalCol >= 0 && paidCol >= 0;
+
+            if (!isAddFeeMode && !isLegacyMode) {
+                alert("CSV/Excel headers must include: Student ID, Add Fee Amount (₹) (or Student ID, Total Fee, Amount Paid).");
                 return;
+            }
+
+            // Sync latest students & fees from MongoDB before matching CSV IDs
+            if (window.SchoolAPI) {
+                try {
+                    const [cloudStudents, cloudFees] = await Promise.all([
+                        window.SchoolAPI.getStudents(),
+                        window.SchoolAPI.getFees()
+                    ]);
+                    if (Array.isArray(cloudStudents)) allStudents = cloudStudents;
+                    if (cloudFees) fees = cloudFees;
+                } catch (syncErr) {
+                    console.warn("Pre-import sync warning:", syncErr);
+                }
             }
 
             const updates = [];
             const seen = new Set();
             const invalidRows = [];
+            let skippedZeroCount = 0;
+
             for (let i = 1; i < rows.length; i++) {
                 const row = rows[i];
                 if (!row || !row.length) continue;
                 const id = String(row[idCol] || "").trim();
                 if (!id) continue;
 
-                const total = Number(String(row[totalCol] ?? "").replace(/[,₹\s]/g, ""));
-                const paid = Number(String(row[paidCol] ?? "0").replace(/[,₹\s]/g, ""));
                 const student = allStudents.find(st => String(st.id).toLowerCase() === id.toLowerCase());
-
-                if (!student) { invalidRows.push(`Row ${i + 1}: Student ID ${id} not found`); continue; }
-                if (currentAdminCampus !== "All Campuses" && !matchCampus(student.campus, currentAdminCampus)) {
-                    invalidRows.push(`Row ${i + 1}: ${id} belongs to another campus`); continue;
+                if (!student) {
+                    // Ignore trailing summary/blank/0 rows that have no student
+                    const rawAddVal = isAddFeeMode ? String(row[addFeeCol] ?? "").trim() : "";
+                    if (isAddFeeMode && (rawAddVal === "" || Number(rawAddVal.replace(/,/g, "")) === 0)) {
+                        skippedZeroCount++;
+                        continue;
+                    }
+                    invalidRows.push(`Row ${i + 1}: Student ID ${id} not found`);
+                    continue;
                 }
-                if (!Number.isFinite(total) || !Number.isFinite(paid) || total <= 0 || paid < 0 || paid > total) {
-                    invalidRows.push(`Row ${i + 1}: Invalid total fee or amount paid for ${id}`); continue;
+                if (currentAdminCampus !== "All Campuses" && !matchCampus(student.campus, currentAdminCampus)) {
+                    invalidRows.push(`Row ${i + 1}: ${id} belongs to another campus`);
+                    continue;
                 }
                 if (seen.has(id.toLowerCase())) {
-                    invalidRows.push(`Row ${i + 1}: Duplicate Student ID ${id}`); continue;
+                    invalidRows.push(`Row ${i + 1}: Duplicate Student ID ${id}`);
+                    continue;
                 }
                 seen.add(id.toLowerCase());
-                updates.push({ student, id: student.id, total, paid });
+
+                if (isAddFeeMode) {
+                    const rawAmt = String(row[addFeeCol] ?? "").trim();
+                    let addAmount = 0;
+                    if (rawAmt !== "") {
+                        const m = rawAmt.replace(/,/g, "").match(/\d+(?:\.\d+)?/);
+                        addAmount = m ? Number(m[0]) : NaN;
+                    }
+                    if (!Number.isFinite(addAmount) || addAmount < 0) {
+                        invalidRows.push(`Row ${i + 1}: Invalid Add Fee Amount "${rawAmt}" for ${id}`);
+                        continue;
+                    }
+
+                    const f = fees[student.id] || { total: Number(student.totalFee || 0), paid: 0 };
+                    const existingTotal = Number(f.total || student.totalFee || 0);
+                    const existingPaid = Number(f.paid || 0);
+                    if (addAmount > 0 && existingTotal <= 0) {
+                        invalidRows.push(`Row ${i + 1}: ${id} has ₹0 Total Annual Fee (Administrator must set Total Fee first)`);
+                        continue;
+                    }
+                    if (addAmount > 0 && existingPaid + addAmount > existingTotal) {
+                        invalidRows.push(`Row ${i + 1}: ${id} amount ₹${addAmount} exceeds remaining due ₹${Math.max(0, existingTotal - existingPaid)}`);
+                        continue;
+                    }
+                    updates.push({ student, id: student.id, mode: "add", addAmount });
+                } else {
+                    const total = Number(String(row[totalCol] ?? "").replace(/[,₹\s]/g, ""));
+                    const paid = Number(String(row[paidCol] ?? "0").replace(/[,₹\s]/g, ""));
+                    if (!Number.isFinite(total) || !Number.isFinite(paid) || total <= 0 || paid < 0 || paid > total) {
+                        invalidRows.push(`Row ${i + 1}: Invalid total fee or amount paid for ${id}`);
+                        continue;
+                    }
+                    updates.push({ student, id: student.id, mode: "legacy", total, paid });
+                }
             }
 
             if (!updates.length) {
-                alert("No valid fee rows found.\n" + invalidRows.slice(0, 10).join("\n"));
+                alert("No valid fee rows found to update.\n" + invalidRows.slice(0, 10).join("\n"));
                 return;
             }
-            if (!confirm(`Update fee records for ${updates.length} students? Existing records for other students will not be changed.`)) return;
+            if (!confirm(`Update fee records for ${updates.length} students?` + (invalidRows.length ? ` (${invalidRows.length} invalid/skipped rows)` : ""))) return;
 
             let saved = 0;
-            for (const item of updates) {
-                try {
-                    if (window.SchoolAPI && typeof window.SchoolAPI.recordFee === "function") {
-                        await window.SchoolAPI.recordFee({ studentId: item.id, total: item.total, paid: item.paid });
+            try {
+                const payload = updates.map(item =>
+                    item.mode === "add"
+                        ? { studentId: item.id, addPayment: item.addAmount }
+                        : { studentId: item.id, total: item.total, paid: item.paid }
+                );
+                if (window.SchoolAPI && typeof window.SchoolAPI.bulkRecordFees === "function") {
+                    const bulkRes = await window.SchoolAPI.bulkRecordFees(payload);
+                    saved = Number((bulkRes && bulkRes.updatedCount) || 0);
+                    if (bulkRes && bulkRes.fees) {
+                        Object.entries(bulkRes.fees).forEach(([sid, fObj]) => {
+                            fees[sid] = fObj;
+                        });
                     }
-                    fees[item.id] = { total: item.total, paid: item.paid };
-                    item.student.totalFee = item.total;
-                    saved++;
-                } catch (apiErr) {
-                    console.error("Fee upload failed for " + item.id, apiErr);
-                    invalidRows.push(`${item.id}: Cloud save failed (${apiErr.message})`);
+                    if (bulkRes && Array.isArray(bulkRes.errors) && bulkRes.errors.length) {
+                        bulkRes.errors.forEach(e => invalidRows.push(`${e.studentId}: ${e.reason}`));
+                    }
+                } else if (window.SchoolAPI && typeof window.SchoolAPI.recordFee === "function") {
+                    for (const item of updates) {
+                        const reqBody = item.mode === "add"
+                            ? { studentId: item.id, addPayment: item.addAmount }
+                            : { studentId: item.id, total: item.total, paid: item.paid };
+                        const res = await window.SchoolAPI.recordFee(reqBody);
+                        if (res && res.fee) {
+                            fees[item.id] = {
+                                total: Number(res.fee.total ?? res.fee.totalFee ?? 0),
+                                paid: Number(res.fee.paid ?? res.fee.paidAmount ?? 0),
+                                history: res.fee.history || res.fee.paymentHistory || []
+                            };
+                        }
+                        saved++;
+                    }
                 }
+            } catch (apiErr) {
+                console.error("Bulk fee upload failed:", apiErr);
+                alert("❌ Failed to save fee records to MongoDB: " + (apiErr.message || apiErr));
+                return;
             }
 
             persist();
             renderAll();
-            alert(`Fee upload completed. Successfully processed ${saved} student(s).` +
-                (invalidRows.length ? `\n\nSkipped/failed rows:\n${invalidRows.slice(0, 12).join("\n")}` : ""));
+            alert(`✅ Fee upload completed. Successfully updated ${saved} student(s).` +
+                (invalidRows.length ? `\n\nSkipped/failed rows (${invalidRows.length}):\n${invalidRows.slice(0, 12).join("\n")}` : ""));
         } catch (err) {
             console.error("Fee Excel import error:", err);
             alert("Failed to read fee Excel file: " + err.message);
@@ -1600,54 +1768,85 @@ async function importFeeExcel(event) {
 function autofillFee() {
     let id = document.getElementById("feeStudent").value.trim();
     let student = getMyStudents().find(s => String(s.id).toLowerCase() === id.toLowerCase());
+    const summaryEl = document.getElementById("feeCurrentSummary");
+    const alreadyPaidEl = document.getElementById("feeAlreadyPaid");
     if (!student) {
         document.getElementById("feeTotal").value = "";
+        if (alreadyPaidEl) alreadyPaidEl.value = "";
         document.getElementById("feePaid").value = "";
+        if (summaryEl) summaryEl.style.display = "none";
         return;
     }
     id = student.id;
     let f = fees[id] || { total: 0, paid: 0 };
-    if (f && f.total > 0) {
-        document.getElementById("feeTotal").value = f.total;
-        document.getElementById("feePaid").value = f.paid !== undefined ? f.paid : 0;
-    } else {
-        let defaultTuition = COURSE_FEES[student.course] || 100000;
-        let defaultHostel = student.campus.includes("Campus") ? HOSTEL_FEE : 0;
-        let defaultTransport = student.transport ? TRANSPORT_FEE : 0;
-        document.getElementById("feeTotal").value = student.totalFee || (defaultTuition + defaultHostel + defaultTransport);
-        document.getElementById("feePaid").value = 0; 
+    let totalFee = Number(f.total || student.totalFee || 0);
+    let paidSoFar = Number(f.paid || 0);
+    document.getElementById("feeTotal").value = totalFee;
+    if (alreadyPaidEl) alreadyPaidEl.value = paidSoFar;
+    document.getElementById("feePaid").value = "";
+    if (summaryEl) {
+        const due = Math.max(0, totalFee - paidSoFar);
+        summaryEl.innerHTML = `<strong>${student.name} (${student.id})</strong> — Total: <strong>${money(totalFee)}</strong> | Paid: <strong style="color:#169b6b;">${money(paidSoFar)}</strong> | Due: <strong style="color:#dc4b4b;">${money(due)}</strong>`;
+        summaryEl.style.display = "block";
     }
 }
 
 async function saveFee() {
-    let id = document.getElementById("feeStudent").value;
+    let rawId = document.getElementById("feeStudent").value.trim();
+    let sIndex = allStudents.findIndex(s => String(s.id).toLowerCase() === rawId.toLowerCase());
+    if (sIndex === -1) { alert("Please select a valid Student ID."); return; }
+
+    const id = allStudents[sIndex].id;
     let total = Number(document.getElementById("feeTotal").value);
-    let paid = Number(document.getElementById("feePaid").value);
-    
-    let sIndex = allStudents.findIndex(s => s.id === id);
-    if(sIndex === -1) return;
-    
-    if(currentAdminCampus !== "All Campuses" && !matchCampus(allStudents[sIndex].campus, currentAdminCampus)) {
-        alert("Access Denied: You cannot update fees for a student of another campus.");
+    let addAmount = Number(document.getElementById("feePaid").value);
+
+    if (currentAdminCampus !== "All Campuses" && !matchCampus(allStudents[sIndex].campus, currentAdminCampus)) {
+        alert("Access Denied: You cannot add fees for a student of another campus.");
         return;
     }
 
-    if (!id || total <= 0 || paid < 0 || paid > total) { alert("Please enter valid fee details."); return; }
-    fees[id] = { total, paid };
-    allStudents[sIndex].totalFee = total;
-    if (window.SchoolAPI) {
-        try {
-            await window.SchoolAPI.recordFee({ studentId: id, total, paid });
-        } catch (err) {
-            console.error("Fee API error:", err);
-            alert("Warning: Could not save fee to cloud: " + err.message);
-        }
+    const existingTotal = Number((fees[id] && fees[id].total) || 0);
+    const existingPaid = Number((fees[id] && fees[id].paid) || 0);
+    if (!id || isNaN(addAmount) || addAmount <= 0) {
+        alert("Please enter a valid fee amount greater than 0 to add.");
+        return;
     }
+    if (existingTotal <= 0) {
+        alert("Total Annual Fee is ₹0. Only the Administrator can set or edit the Total Annual Fee.");
+        return;
+    }
+    if (existingPaid + addAmount > existingTotal) {
+        alert(`Entered amount (${money(addAmount)}) exceeds remaining due (${money(Math.max(0, existingTotal - existingPaid))}).`);
+        return;
+    }
+
+    if (!window.SchoolAPI) {
+        alert("❌ API helper not loaded. Cannot save fee to MongoDB.");
+        return;
+    }
+
+    try {
+        const res = await window.SchoolAPI.recordFee({ studentId: id, addPayment: addAmount });
+        const updatedPaid = res && res.fee ? Number(res.fee.paid ?? res.fee.paidAmount ?? (existingPaid + addAmount)) : (existingPaid + addAmount);
+        const updatedTotal = res && res.fee ? Number(res.fee.total ?? res.fee.totalFee ?? existingTotal) : existingTotal;
+        fees[id] = {
+            total: updatedTotal,
+            paid: updatedPaid,
+            history: (res && res.fee && (res.fee.history || res.fee.paymentHistory)) || (fees[id] && fees[id].history) || []
+        };
+        allStudents[sIndex].totalFee = updatedTotal;
+    } catch (err) {
+        console.error("Fee API error:", err);
+        alert("❌ Could not save fee to MongoDB: " + err.message);
+        return;
+    }
+
     persist();
     feeResultsMode = "updated";
     lastUpdatedFeeStudentId = id;
+    autofillFee();
     renderAll();
-    alert("Fee details updated. The updated student is shown below.");
+    alert(`✅ Added ${money(addAmount)} to ${allStudents[sIndex].name}'s paid fee. Total paid: ${money(fees[id].paid)}.`);
 }
 
 // Fee results visibility state:
@@ -2258,12 +2457,51 @@ function renderDashboard() {
     document.getElementById("recentStudents").innerHTML = myStudents.slice(-5).reverse().map(s => `<tr><td>${s.id}</td><td><strong style="font-size: 15px; color: #164e70;">${s.name}</strong></td><td>${(s.course||"").replace(/\bAP\s+EAPCET\b/gi,"EAPCET").replace(/\beapset\b/gi,"EAPCET")}</td><td>${s.year}</td></tr>`).join("");
 }
 
+let lastCloudSyncSig = '';
+let cloudSyncInFlight = false;
+
+async function refreshFromCloud(roleType) {
+    if (!window.SchoolAPI || cloudSyncInFlight || document.hidden) return;
+    cloudSyncInFlight = true;
+    try {
+        const data = await window.SchoolAPI.syncDashboard(roleType || 'admin');
+        if (!data) return;
+        const sig = JSON.stringify({
+            s: (data.students || []).map(x => [x.id, x.name, x.att, x.campus, (x.results || []).length]),
+            f: Object.entries(data.fees || {}).map(([k, v]) => [k, v.total, v.paid])
+        });
+        if (sig !== lastCloudSyncSig) {
+            lastCloudSyncSig = sig;
+            if (Array.isArray(data.students)) allStudents = data.students;
+            if (data.fees) fees = data.fees;
+            if (Array.isArray(data.notices)) {
+                adminNotices = data.notices.filter(n => n.type === 'admin');
+                globalNotices = data.notices.filter(n => n.type === 'global' || !n.type);
+            }
+            if (Array.isArray(data.achievements)) achievements = data.achievements;
+            renderAll();
+        }
+    } catch (e) {
+        // Ignore transient background sync errors
+    } finally {
+        cloudSyncInFlight = false;
+    }
+}
+
+function startCloudAutoSync(roleType) {
+    window.addEventListener('focus', () => refreshFromCloud(roleType));
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) refreshFromCloud(roleType);
+    });
+    setInterval(() => refreshFromCloud(roleType), 15000);
+}
+
 window.onload = async function() {
     if (window.SchoolAPI) {
         try {
             const data = await window.SchoolAPI.syncDashboard('admin');
-            if (data && data.students && data.students.length > 0) allStudents = data.students;
-            if (data && data.fees && Object.keys(data.fees).length > 0) fees = data.fees;
+            if (data && Array.isArray(data.students)) allStudents = data.students;
+            if (data && data.fees) fees = data.fees;
             if (data && Array.isArray(data.notices)) {
                 adminNotices = data.notices.filter(n => n.type === 'admin');
                 globalNotices = data.notices.filter(n => n.type === 'global' || !n.type);
@@ -2298,6 +2536,8 @@ window.onload = async function() {
 
     let genderDropdown = document.getElementById("sgender");
     let genderLocked = document.getElementById("sgenderLocked");
+
+    startCloudAutoSync('admin');
 
     if (currentAdminCampus.includes("Girls") || currentAdminCampus.includes("girl")) {
         if (genderDropdown) genderDropdown.style.display = "none";
